@@ -66,6 +66,22 @@ python viral_clips.py links links.txt --download
 
 الأداة بتجيب المشاهدات واللايكات من yt-dlp وبتنزّل النسخة من غير العلامة المائية.
 
+### هـ) مصدر تاني غير يوتيوب
+
+`find` بيدوّر على يوتيوب افتراضيًا. لو يوتيوب رفض التحميل من الشبكة اللي انت عليها (سيرفر أو VPN)، جرّب دالي موشن:
+
+```
+python viral_clips.py find "funny football fails" --source dailymotion --download
+```
+
+أو الاتنين مع بعض:
+
+```
+python viral_clips.py find "crazy driving fails" --source both --download
+```
+
+دالي موشن مجاني ومن غير مفاتيح، بس عدد الكليبات القصيرة (5-20 ثانية) فيه أقل من تيك توك ويوتيوب.
+
 ### د) فحص ملف عندك
 
 ```
