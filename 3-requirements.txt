@@ -1,0 +1,5 @@
+yt-dlp>=2024.1.1
+# browser impersonation (gets past YouTube's bot check); installs on Termux/Android too
+curl_cffi>=0.10
+# optional: needed for the watermark check
+numpy>=1.20
