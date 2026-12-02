@@ -293,6 +293,52 @@ def discover_youtube(keyword, hashtag=None, per_page_limit=60, sleep=1.5):
     return items[:per_page_limit]
 
 
+def discover_dailymotion(keyword, limit=120, sleep=1.0):
+    """Search Dailymotion through its free public API. No key, no card, no account.
+
+    This source never bot-walls the way YouTube does from server IPs, so it is the
+    fallback when YouTube refuses to hand over a stream.
+    """
+    found = {}
+    for page in (1, 2, 3, 4):
+        url = ("https://api.dailymotion.com/videos?search=%s"
+               "&fields=id,title,duration,views_total,url,owner&limit=100&page=%d&sort=visited"
+               % (urllib.parse.quote_plus(keyword), page))
+        try:
+            raw = http_get(url)
+            d = json.loads(raw)
+        except (RuntimeError, json.JSONDecodeError) as e:
+            log("  ! dailymotion page %d failed: %s" % (page, e))
+            break
+        got = d.get("list") or []
+        new = 0
+        for v in got:
+            vid = v.get("id")
+            if not vid or vid in found:
+                continue
+            owner = v.get("owner")
+            if not isinstance(owner, dict):
+                owner = {}
+            found[vid] = Candidate(
+                id=vid,
+                url="https://www.dailymotion.com/video/" + vid,
+                platform="dailymotion",
+                title=v.get("title") or "",
+                rough_views=int(v.get("views_total") or 0),
+                duration=float(v.get("duration") or 0),
+                channel=owner.get("screenname") or "",
+                source="dailymotion",
+            )
+            new += 1
+        log("  %-14s %3d results (%d new)" % ("dailymotion:p%d" % page, len(got), new))
+        if len(found) >= limit * 2 or not got:
+            break
+        time.sleep(sleep)
+    items = list(found.values())
+    items.sort(key=lambda c: c.rough_views, reverse=True)
+    return items[:limit]
+
+
 def tiktok_oembed(url):
     """Free metadata for a TikTok link (title/author/thumbnail only)."""
     try:
@@ -718,13 +764,33 @@ def cmd_find(args):
     keyword = " ".join(args.keyword).strip()
     if not keyword:
         die("give me a keyword, e.g.  find \"funniest football moments\"")
-    log("Searching YouTube for: %s" % keyword)
-    cands = discover_youtube(keyword, hashtag=args.hashtag,
-                             per_page_limit=args.scan, sleep=args.sleep)
+    cands = []
+    if args.source in ("youtube", "both"):
+        log("Searching YouTube for: %s" % keyword)
+        yt = discover_youtube(keyword, hashtag=args.hashtag,
+                              per_page_limit=args.scan, sleep=args.sleep)
+        log("  youtube: %d candidates" % len(yt))
+        cands += yt
+    if args.source in ("dailymotion", "both"):
+        log("Searching Dailymotion for: %s" % keyword)
+        dm = discover_dailymotion(keyword, limit=args.scan * 4, sleep=args.sleep)
+        # the API ignores its own duration filters, so trim here before spending
+        dm = [c for c in dm if args.min_sec <= c.duration <= args.max_sec
+              and c.rough_views >= args.min_views]
+        log("  dailymotion: %d candidates inside the duration/views window" % len(dm))
+        cands += dm
+
+    # merge, drop duplicates, most-viewed first
+    seen, merged = set(), []
+    for c in sorted(cands, key=lambda x: x.rough_views, reverse=True):
+        if c.id in seen:
+            continue
+        seen.add(c.id)
+        merged.append(c)
+    cands = merged[:max(args.scan, 1)]
     log("  %d unique candidates, top by raw view count" % len(cands))
     if not cands:
-        die("no results (YouTube layout may have changed, or the network is blocked)")
-    cands = cands[:args.scan]
+        die("no results (the source layout may have changed, or the network is blocked)")
     log("Fetching exact metadata (this is the slow part)...")
     rows = gather_metadata(cands, args, need=args.limit)
     print_table(rows)
@@ -833,6 +899,8 @@ def main():
     f.add_argument("--hashtag", default=None, help="extra hashtag page to scan, e.g. footballfails")
     f.add_argument("--platform", default="youtube", choices=["youtube", "tiktok"],
                    help="youtube (free keyword search) or tiktok (links only)")
+    f.add_argument("--source", default="youtube", choices=["youtube", "dailymotion", "both"],
+                   help="which keyword source to search (default youtube)")
     add_common(f)
     f.set_defaults(func=cmd_find)
 
