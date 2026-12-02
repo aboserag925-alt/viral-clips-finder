@@ -1,0 +1,5 @@
+yt-dlp>=2024.1.1
+# optional: helps some sites (Dailymotion etc.) with TLS fingerprinting
+curl_cffi>=0.10,<0.17
+# optional: needed for the watermark check
+numpy>=1.20
