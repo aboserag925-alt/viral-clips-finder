@@ -339,6 +339,71 @@ def discover_dailymotion(keyword, limit=120, sleep=1.0):
     return items[:limit]
 
 
+def normalize_channel(target):
+    """Turn '@handle', a channel URL, or a UC... id into a channel base URL."""
+    t = (target or "").strip()
+    if not t:
+        return ""
+    if t.startswith("http://") or t.startswith("https://"):
+        t = re.sub(r"/(shorts|videos|featured|streams|playlists)/?$", "", t.rstrip("/"))
+        return t
+    if t.startswith("@"):
+        return "https://www.youtube.com/" + t
+    if re.fullmatch(r"UC[0-9A-Za-z_-]{22}", t):
+        return "https://www.youtube.com/channel/" + t
+    return "https://www.youtube.com/@" + t
+
+
+BOT_WALL = ("sign in to confirm you" , "confirm you\u2019re not a bot", "not a bot")
+
+
+def enumerate_channel(base_url, tab, max_entries=300, cookies=None,
+                      impersonate=None, sleep=1.0):
+    """List a channel tab with yt-dlp's flat playlist mode (no API key, no scraping)."""
+    url = base_url + "/" + tab
+    cmd = ytdlp_base(cookies, impersonate) + [
+        "--flat-playlist", "-J", "--playlist-end", str(max_entries), url]
+    rc, out, err = run(cmd, timeout=240)
+    if (rc != 0 or not out.strip()) and not impersonate and impersonation_available():
+        cmd = ytdlp_base(cookies, "chrome") + [
+            "--flat-playlist", "-J", "--playlist-end", str(max_entries), url]
+        rc, out, err = run(cmd, timeout=240)
+    if rc != 0 or not out.strip():
+        msg = " ".join((err or "").split())[-300:]
+        low = msg.lower()
+        if "not a bot" in low or "sign in to confirm" in low:
+            return None, ("botwall", msg)
+        if "does not have a" in low or "no shorts" in low or "404" in low:
+            return None, ("empty", msg)
+        return None, ("error", msg)
+    try:
+        d = json.loads(out)
+    except json.JSONDecodeError:
+        return None, ("error", "yt-dlp returned unreadable data")
+    entries = d.get("entries") or []
+    out_c = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        vid = e.get("id")
+        if not vid:
+            continue
+        views = e.get("view_count")
+        out_c.append(Candidate(
+            id=vid,
+            url="https://www.youtube.com/shorts/" + vid if tab == "shorts"
+                else "https://www.youtube.com/watch?v=" + vid,
+            platform="youtube",
+            title=e.get("title") or "",
+            rough_views=int(views or 0),
+            duration=float(e.get("duration") or 0),
+            channel=d.get("channel") or d.get("uploader") or d.get("title") or "",
+            source="channel:" + tab,
+        ))
+    time.sleep(sleep)
+    return out_c, None
+
+
 def tiktok_oembed(url):
     """Free metadata for a TikTok link (title/author/thumbnail only)."""
     try:
@@ -677,6 +742,15 @@ def gather_metadata(cands, args, need):
                     c.channel = om.get("channel") or c.channel
             if c.rough_views and c.rough_views >= args.min_views:
                 c.views = c.rough_views
+                # the channel listing already carries views and sometimes duration,
+                # so the cheap filters still apply when metadata is refused
+                ok, why = passes(c, args)
+                if not ok:
+                    c.status = "filtered"
+                    c.note = why + " (from the channel listing)"
+                    log("        filtered: %s" % why)
+                    time.sleep(args.sleep)
+                    continue
                 c.status = "approx"
                 c.note = "no metadata (%s) - views from search page" % (err or "")[:80]
                 kept.append(c)
@@ -807,6 +881,51 @@ def cmd_find(args):
         log("files:  %s" % (Path(args.out) / "clips"))
 
 
+def cmd_channel(args):
+    base = normalize_channel(args.channel)
+    if not base:
+        die("give me a channel, e.g.  channel @MrBeast  or  channel https://www.youtube.com/@MrBeast")
+    log("Channel: %s" % base)
+
+    tabs = ["shorts"] + (["videos"] if args.include_videos else [])
+    cands = []
+    for tab in tabs:
+        log("  reading the %s tab..." % tab)
+        got, err = enumerate_channel(base, tab, max_entries=args.scan * 8,
+                                     cookies=args.cookies_from_browser,
+                                     impersonate=args.impersonate, sleep=args.sleep)
+        if got is None:
+            kind, msg = err
+            if kind == "botwall":
+                log("  ! YouTube wants a sign-in for this request (bot check).")
+                log("    Re-run with:  --cookies-from-browser chrome   (or firefox / edge)")
+                log("    %s" % msg[:160])
+            elif kind == "empty":
+                log("  - no %s tab on this channel" % tab)
+            else:
+                log("  ! %s tab failed: %s" % (tab, msg[:160]))
+            continue
+        log("  %s tab: %d videos" % (tab, len(got)))
+        cands += got
+
+    if not cands:
+        die("nothing to check: no Shorts tab found (try --include-videos) or the request was blocked")
+
+    # most-viewed first, then the usual metadata pass
+    cands.sort(key=lambda c: c.rough_views, reverse=True)
+    cands = cands[:args.scan]
+    log("  checking %d candidates, most viewed first" % len(cands))
+    rows = gather_metadata(cands, args, need=args.limit)
+    print_table(rows)
+    if args.download and rows:
+        log("\nDownloading %d clip(s) to %s" % (len(rows), Path(args.out) / "clips"))
+        rows = do_downloads(rows, args)
+        print_table(rows)
+    csv_path, json_path = write_reports(rows, args.out)
+    log("\nreport: %s" % csv_path)
+    log("report: %s" % json_path)
+
+
 def cmd_links(args):
     path = Path(args.file)
     if not path.exists():
@@ -910,6 +1029,13 @@ def main():
     l.add_argument("file")
     add_common(l)
     l.set_defaults(func=cmd_links)
+
+    ch = sub.add_parser("channel", help="list a YouTube channel's Shorts and rank them by views")
+    ch.add_argument("channel", help="@handle, channel URL, or UC... id")
+    ch.add_argument("--include-videos", action="store_true",
+                    help="also include the channel's regular videos, not only Shorts")
+    add_common(ch)
+    ch.set_defaults(func=cmd_channel)
 
     c = sub.add_parser("check", help="quality + watermark check on a local file")
     c.add_argument("file")
