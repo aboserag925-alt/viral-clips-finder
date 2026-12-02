@@ -441,9 +441,11 @@ def passes(c, args):
         return False, "height %dp < %dp" % (c.height, args.min_height)
     if not c.has_audio:
         return False, "no audio track"
-    # only trust the like ratio when there are enough likes to mean anything
-    if args.min_like_ratio and c.likes >= 50 and c.like_ratio < args.min_like_ratio:
-        return False, "like ratio %.1f%% < %.1f%%" % (c.like_ratio * 100, args.min_like_ratio * 100)
+    # only trust the like ratio when there are enough likes to mean anything.
+    # compare with a tolerance so a clip sitting exactly on the limit passes
+    if (args.min_like_ratio and c.likes >= 50
+            and c.like_ratio + 1e-9 < args.min_like_ratio):
+        return False, "like ratio %.2f%% < %.2f%%" % (c.like_ratio * 100, args.min_like_ratio * 100)
     return True, ""
 
 
@@ -867,9 +869,9 @@ def add_common(p):
     p.add_argument("--min-views", type=int, default=1_000_000,
                    help="minimum view count (default 1,000,000)")
     p.add_argument("--min-sec", type=float, default=5, help="min duration in seconds (default 5)")
-    p.add_argument("--max-sec", type=float, default=20, help="max duration in seconds (default 20)")
-    p.add_argument("--min-like-ratio", type=float, default=0.02,
-                   help="minimum likes/views, 0.02 = 2%% (default 0.02, 0 disables)")
+    p.add_argument("--max-sec", type=float, default=45, help="max duration in seconds (default 45)")
+    p.add_argument("--min-like-ratio", type=float, default=0.01,
+                   help="minimum likes/views, 0.01 = 1%% (default 0.01, 0 disables)")
     p.add_argument("--min-height", type=int, default=720,
                    help="minimum vertical resolution (default 720, 0 disables)")
     p.add_argument("--max-height", type=int, default=1080,
